@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import json
 import tempfile
 from pathlib import Path
 
@@ -29,13 +30,37 @@ def prepare(source, output, segment, row, col, side, volume=None, reference=None
     return meta
 
 
-def build(source, files, output, volume=None, local=False, protect=None):
+def packet_index(folders):
+    """Match saved regions from a single version of one tiled prediction."""
+    index = {}
+    identity = None
+    for folder in folders:
+        region = json.loads((folder / "region.json").read_text())
+        record = json.loads((folder / "transfer.json").read_text())
+        key = (record["prediction"], record["tiff_etag"], record["tiff_size"])
+        if identity is not None and key != identity:
+            raise ValueError("Packets use different prediction sources or revisions")
+        identity = key
+        if region["sha256"] != record["prediction_sha256"]:
+            raise ValueError("Packet reference differs from transfer summary")
+        crop = region["crop"]
+        if crop in index:
+            raise ValueError("Supply each region folder only once")
+        index[crop] = folder
+    return index
+
+
+def build(source, files, output, volume=None, local=False, protect=None, packets=()):
     if output.exists():
         raise FileExistsError(output)
     if not files:
         raise ValueError("No sessions")
     if local and len(files) != 1:
         raise ValueError("Crop exports use a single session")
+    if packets:
+        if local:
+            raise ValueError("Use one packet for a crop export")
+        source = packet_index([source, *packets])
     receipts = []
     prior = None
     for p in files:
@@ -133,7 +158,14 @@ def main():
     )
     a.add_argument("--side", type=int, default=2560)
     b = sub.add_parser("assemble", help="Create new full-canvas Zarr label stores")
-    b.add_argument("source", type=Path)
+    b.add_argument("source", type=Path, help="Local TIFF or downloaded region folder")
+    b.add_argument(
+        "--packet",
+        type=Path,
+        action="append",
+        default=[],
+        help="Additional downloaded region folder for a full-canvas merge. Repeat as needed.",
+    )
     b.add_argument("output", type=Path)
     b.add_argument("sessions", type=Path, nargs="+")
     b.add_argument(
@@ -171,6 +203,7 @@ def main():
                 args.volume,
                 args.crop,
                 args.protect,
+                args.packet,
             )["level_counts"][0]
         )
 

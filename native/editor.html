@@ -52,7 +52,85 @@ footer{padding:16px 0;border-top:1px solid #c3cdc5;margin-top:20px}a{color:#1762
 <footer class="small">This editor records two-dimensional decisions. CT slices provide context and do not establish the depth of ink. <a href="https://scrollprize.org/tutorial5" target="_blank" rel="noopener noreferrer">Vesuvius ink documentation</a></footer>
 </main><script>
 'use strict';
-const data = /*PACKET*/;
+// Python embeds one object in the array. Opening the template itself leaves it empty.
+const embedded = [/*PACKET*/][0];
+
+async function practicePacket() {
+  if (!globalThis.crypto?.subtle) {
+    throw Error('Open this local file in a browser with Web Crypto enabled to start practice.');
+  }
+  const side = 512;
+  const reference = new Uint8Array(side * side);
+  const pixels = new Uint8Array(reference.length);
+
+  // Rasterize variable-width brush strokes directly into a byte array. Browser
+  // font and canvas antialiasing differences cannot change the prediction hash.
+  function stroke(points) {
+    for (let i = 1; i < points.length; i++) {
+      const [x0, y0, a] = points[i - 1], [x1, y1, b] = points[i];
+      const steps = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0));
+      for (let t = 0; t <= steps; t++) {
+        const x = x0 + Math.round((x1 - x0) * t / steps);
+        const y = y0 + Math.round((y1 - y0) * t / steps);
+        const r = a + Math.round((b - a) * t / steps);
+        for (let v = -r; v <= r; v++) {
+          for (let u = -r; u <= r; u++) {
+            if (u * u + v * v <= r * r) reference[(y + v) * side + x + u] = 255;
+          }
+        }
+      }
+    }
+  }
+  stroke([[53,121,2],[70,111,6],[91,108,7],[155,108,6],[210,104,7],[255,96,2]]);
+  stroke([[102,110,5],[95,153,9],[81,199,7],[69,222,2]]);
+  stroke([[184,107,6],[173,172,8],[172,198,7],[179,210,6],[195,212,4],[214,201,1]]);
+  stroke([[305,126,2],[293,148,5],[285,180,8],[288,200,7],[299,213,6],[315,216,5],
+          [332,206,6],[348,185,7],[358,159,3],[357,189,6],[362,207,7],[375,215,7],
+          [392,214,6],[410,201,5],[427,174,6],[437,142,8],[436,125,2]]);
+  stroke([[65,309,2],[74,297,5],[89,292,6],[105,297,7],[127,328,8],[163,392,7],
+          [175,404,5],[188,402,2]]);
+  stroke([[80,405,2],[98,374,6],[125,339,5],[151,313,6],[177,298,2]]);
+  stroke([[233,296,2],[229,324,7],[218,372,8],[218,389,6],[228,396,4],[249,380,2]]);
+  stroke([[406,303,2],[383,293,5],[358,293,6],[334,305,7],[315,328,8],[306,354,8],
+          [309,378,7],[323,393,5],[345,396,5],[367,386,5],[385,367,6],[402,332,6],
+          [411,297,4],[402,358,8],[403,382,7],[414,396,6],[428,396,4],[451,379,2]]);
+
+  let seed = 63;
+  function noise() {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed >>> 24;
+  }
+  for (let y = 0; y < side; y++) {
+    const grain = 24 + (noise() >> 4);
+    for (let x = 0; x < side; x++) {
+      const i = y * side + x;
+      const gap = y >= 98 && y <= 118 && x >= 110 && x <= 138;
+      const dot = (x - 385) ** 2 + (y - 90) ** 2 <= 36;
+      pixels[i] = dot || (reference[i] && !gap) ? 196 + (noise() % 54) : grain + (noise() >> 4);
+    }
+  }
+  function grayscale(values) {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = side;
+    const context = canvas.getContext('2d');
+    const image = context.createImageData(side, side);
+    for (let i = 0; i < values.length; i++) {
+      image.data.fill(values[i], 4 * i, 4 * i + 3);
+      image.data[4 * i + 3] = 255;
+    }
+    context.putImageData(image, 0, 0);
+    return canvas.toDataURL('image/png');
+  }
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', pixels));
+  const sha256 = Array.from(hash, byte => byte.toString(16).padStart(2, '0')).join('');
+  const info = {
+    schema: 'ink-review/1', segment: 'practice', canvas: [side, side],
+    row: 0, col: 0, side, sha256, crop: 'practice_r0_c0_s512'
+  };
+  return {info, pixels, score: grayscale(pixels), reference: grayscale(reference), layers: []};
+}
+
+function openEditor(data) {
 const meta = data.info,
   N = meta.side,
   $ = id => document.getElementById(id),
@@ -344,7 +422,7 @@ function load(s) {
   status('Session restored');
 }
 
-function tiff(supervision) {
+function tiff(supervision, prediction = null) {
   const size = 134,
     bytes = new Uint8Array(size + N * N),
     dv = new DataView(bytes.buffer);
@@ -372,8 +450,13 @@ function tiff(supervision) {
     u32(j + 4, 1);
     u32(j + 8, val)
   });
-  for (let i = 0; i < mask.length; i++) bytes[size + i] = (supervision ? mask[i] > 0 : mask[i] === 1) ? 255 :
-    0;
+  if (prediction) {
+    bytes.set(prediction, size);
+  } else {
+    for (let i = 0; i < mask.length; i++) {
+      bytes[size + i] = (supervision ? mask[i] > 0 : mask[i] === 1) ? 255 : 0;
+    }
+  }
   return bytes;
 }
 const encodeText = s => new TextEncoder().encode(s);
@@ -412,15 +495,16 @@ function zip(entries) {
   });
 }
 
-function download(blob, name) {
+function download(blob, name, savesReview = true) {
   const url = URL.createObjectURL(blob),
     a = document.createElement('a');
   a.href = url;
   a.download = name;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 4000);
-  dirty = false;
-  status('Download requested. Check your saved file before closing.');
+  if (savesReview) dirty = false;
+  status(savesReview ? 'Download requested. Check your saved file before closing.' :
+    'Practice prediction requested. Save your marks separately.');
 }
 $('export').onclick = () => {
   finish();
@@ -460,6 +544,25 @@ window.addEventListener('beforeunload', event => {
 });
 text('identity', meta.segment + ' · ' + N + ' × ' + N + ' pixels · row ' + fmt(meta.row) + ' · column ' + fmt(
   meta.col));
+if (!embedded) {
+  document.title = 'Practice · Vesuvius Ink Review';
+  document.querySelector('header .eyebrow').textContent = 'PRACTICE　/　SYNTHETIC IMAGE';
+  document.querySelector('h1').textContent = 'Practice reviewing ink';
+  const guide = document.querySelector('aside .group');
+  guide.querySelector('h2').textContent = 'Try two corrections';
+  guide.querySelector('p').textContent =
+    'Compare Prediction with Reference. Use Ink to bridge the gap at the top left. Mark the bright dot at the top right as Background.';
+  tips.score = 'This practice image contains artificial brush strokes. Every pixel starts unreviewed.';
+  tips.ref = 'These are the original synthetic strokes. Return to Prediction to paint your corrections.';
+  const button = document.createElement('button');
+  button.id = 'prediction';
+  button.textContent = 'Download practice prediction TIFF';
+  button.className = 'rule';
+  button.onclick = () => {
+    download(new Blob([tiff(false, data.pixels)], {type: 'image/tiff'}), 'practice-prediction.tif', false);
+  };
+  $('identity').replaceChildren('Synthetic practice · 512 × 512 pixels', document.createElement('br'), button);
+}
 if (data.layers.length) {
   document.querySelector('[data-mode=ct]').hidden = false;
   $('layer').max = data.layers.length - 1;
@@ -472,4 +575,14 @@ if (data.reference) {
 }
 addImage('score', data.score);
 redraw();
+}
+
+if (embedded) {
+  openEditor(embedded);
+} else {
+  practicePacket().then(openEditor).catch(error => {
+    document.getElementById('identity').textContent = error.message;
+    document.getElementById('status').textContent = 'Practice could not start.';
+  });
+}
 </script></body></html>

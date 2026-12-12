@@ -50,28 +50,32 @@ def window(path, row, col, side):
         if row + side > height or col + side > width:
             raise ValueError("Window exceeds source canvas")
         if not page.is_tiled:
+            if hasattr(path, "read"):
+                raise ValueError("Remote review requires a tiled TIFF")
             if height * width > 50_000_000:
                 raise ValueError("Use a tiled TIFF for a large image")
             return page.asarray(maxworkers=1)[
                 row : row + side, col : col + side
             ].copy(), (height, width)
         h, w = page.tilelength, page.tilewidth
+        if hasattr(path, "read") and h * w > 16_777_216:
+            raise ValueError("Remote TIFF tile too large")
         per = (width + w - 1) // w
         img = np.empty((side, side), np.uint8)
-        with open(path, "rb") as f:
-            for i in range(row // h, (row + side - 1) // h + 1):
-                for j in range(col // w, (col + side - 1) // w + 1):
-                    index = i * per + j
-                    f.seek(page.dataoffsets[index])
-                    buf = f.read(page.databytecounts[index])
-                    block, pos, _ = page.decode(buf, index, jpegtables=page.jpegtables)
-                    if block is None or tuple(pos[2:4]) != (i * h, j * w):
-                        raise ValueError("Missing or shifted tile")
-                    a, b = max(i * h, row), max(j * w, col)
-                    r, c = min((i + 1) * h, row + side), min((j + 1) * w, col + side)
-                    img[a - row : r - row, b - col : c - col] = block[
-                        0, a - i * h : r - i * h, b - j * w : c - j * w, 0
-                    ]
+        f = t.filehandle
+        for i in range(row // h, (row + side - 1) // h + 1):
+            for j in range(col // w, (col + side - 1) // w + 1):
+                index = i * per + j
+                f.seek(page.dataoffsets[index])
+                buf = f.read(page.databytecounts[index])
+                block, pos, _ = page.decode(buf, index, jpegtables=page.jpegtables)
+                if block is None or tuple(pos[2:4]) != (i * h, j * w):
+                    raise ValueError("Missing or shifted tile")
+                a, b = max(i * h, row), max(j * w, col)
+                r, c = min((i + 1) * h, row + side), min((j + 1) * w, col + side)
+                img[a - row : r - row, b - col : c - col] = block[
+                    0, a - i * h : r - i * h, b - j * w : c - j * w, 0
+                ]
         return img, (height, width)
 
 
@@ -152,6 +156,10 @@ def decode(meta, source=None):
     ):
         raise ValueError("Wrong session identity")
     if source is not None:
+        if isinstance(source, dict):
+            if meta["crop"] not in source:
+                raise ValueError("No matching region folder for this review")
+            source = source[meta["crop"]]
         if source.is_dir():
             region = json.loads((source / "region.json").read_text())
             if any(

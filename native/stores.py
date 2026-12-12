@@ -74,8 +74,8 @@ def create(root, shape, depth=DEPTH, levels=6):
     )
 
 
-def put(root, level, iy, ix, buf):
-    if not np.any(buf):
+def put(root, level, iy, ix, buf, *, sparse=True):
+    if sparse and not np.any(buf):
         return
     p = root / str(level) / "0" / str(iy) / str(ix)
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -94,7 +94,7 @@ def surface(root, image):
             block = np.zeros((d, B, B), np.uint8)
             part = image[:, i : i + B, j : j + B]
             block[:, : part.shape[1], : part.shape[2]] = part
-            put(root, 0, i // B, j // B, block)
+            put(root, 0, i // B, j // B, block, sparse=False)
 
 
 class Mosaic:

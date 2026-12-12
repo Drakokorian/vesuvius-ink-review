@@ -10,7 +10,17 @@ Mark a small part of a large ink prediction on a laptop. Compare it with aligned
 | Ink | 255 | 255 |
 | Confirmed background | 0 | 255 |
 
-## Try a synthetic example
+## Try it without installing anything
+
+Open [native/editor.html](native/editor.html) on GitHub, choose **Download raw file** and open the saved HTML in a recent browser with Web Crypto enabled. You can also double-click the file in an extracted source archive. It creates an artificial prediction locally. No scan or connection is needed.
+
+1. Compare **Reference** and **Prediction**. There is a gap near the top left and a bright extra dot near the top right.
+2. On **Prediction**, use **Ink** to bridge the gap and **Background** to mark the dot. **My labels** shows exactly which pixels you reviewed.
+3. **Save session** downloads JSON. Reload the file, select **Resume** and choose the JSON. **Export TIFF pair** saves both masks and a copy of the session in a ZIP.
+
+For the optional Python handoff, also choose **Download practice prediction TIFF**. After installation, run `python -m native.cli assemble practice-prediction.tif assembled practice_r0_c0_s512.zip` from the repository root with both downloads there. The browser exercise and the Python example below generate **different images**. Keep the two sets of downloads in separate folders.
+
+## Install the Python tools
 
 Run these commands from the repository root in a POSIX shell. The dependencies were tested with Python 3.12. Installation needs access to a package index unless you already have the wheels.
 
@@ -18,6 +28,11 @@ Run these commands from the repository root in a POSIX shell. The dependencies w
 python3.12 -m venv .venv
 . .venv/bin/activate
 python -m pip install -r requirements.txt
+```
+
+### Try a generated example with a depth slider
+
+```sh
 python -m native.example practice
 ```
 
@@ -35,7 +50,44 @@ python -m native.cli assemble practice/prediction.tif practice/export \
 
 Check `practice/export/receipt.json`. With two single clicks the level-zero counts should be 1 ink, 1 background and 2 reviewed. Choose a new output directory for another run. The practice data exercises the file formats only.
 
-## Review a real prediction
+## Open a window from public data
+
+This optional command uses the network during preparation. It reads a window from a remote tiled prediction, optionally takes the central 17 CT planes, and writes a local folder that works offline. The local editor and assembler make no network requests.
+
+Find a tiled prediction in the [Vesuvius Open Data bucket](https://scrollprize.org/data). Copy its direct HTTPS or S3 address. It should have the form `s3://vesuvius-challenge-open-data/<sample>/segments/<segment>/ink-detection/<filename>.tif`. Set `PREDICTION_URL` to that address. Choose a top-left row and column inside the image. These illustrative coordinates must fit your source.
+
+```sh
+python -m native.fetch "$PREDICTION_URL" region-a --at 512 512 --side 512 --with-ct
+```
+
+Open **region-a/review.html**. Inspect the prediction and use the depth slider to check the selected slices. Export the TIFF pair and rename the downloaded ZIP to `a.zip`. You can now work offline.
+
+```sh
+# Training labels and the matching 17-plane surface on the local crop grid
+python -m native.cli assemble region-a crop-labels a.zip --crop --volume region-a/surface.zarr
+
+# Sparse labels at the original global coordinates, with no full TIFF on disk
+python -m native.cli assemble region-a full-labels a.zip
+```
+
+The packet contains the exact prediction crop and `region.json`, which records the original canvas and coordinates. Keep the folder intact. With CT enabled, `transfer.json` records the source depth interval, with the stop index excluded. The local surface starts at zero. The editor slider displays original slice numbers. Use the crop volume only for the corresponding crop.
+
+To merge two downloaded regions, run `native.fetch` again on the same TIFF using a different origin and folder. Save that review as `b.zip`. This full-canvas merge uses both local folders and checks the original object address and ETag, a version identifier supplied by the storage service.
+
+```sh
+python -m native.cli assemble region-a combined a.zip b.zip --packet region-b
+```
+
+Repeat `--packet` for more regions. Supply each region folder once. Multiple reviewers of the same region can supply multiple sessions.
+
+### Limits and measured transfer
+
+- Accepted sources are direct, unsigned prediction addresses in the public bucket. The reader requests the first 64 KiB, then any additional index bytes and intersecting tiles. It rejects redirects, inconsistent ranges and changed TIFF ETags. It permits up to 256 requests and 64 MiB of response bodies per run. Window sides can be 64–1024 pixels. A failed transfer leaves no completed region folder.
+- Omit `--with-ct` to use only the prediction. CT preparation requires a filename beginning with the sample, segment and matching volume descriptor ending in `-volume-<14 digits>`. It supports raw, unfiltered Zarr v2 surface chunks in ZYX order with the full depth and a 128 × 128 footprint. The level-zero canvas must match, with no translation. Check visual registration before annotating.
+- A 768 × 768 test window needed **539,973 bytes** from a 345,330,945-byte prediction TIFF, about 0.16% of the object. Including the 17 central planes and metadata, 43 responses totalled 10,570,588 bytes. Counts exclude HTTP headers. The prediction matched the local crop and all 10,027,008 CT values matched the corresponding planes of a separate 109-plane read. Two test marks produced identical image, label and supervision tensors in Villa with the full and shortened stacks.
+- Transfer size depends on tile layout, compression, window position and size. This compares bytes against the original objects. No other viewer was timed. Full training on the original canvas can still require substantial memory in downstream software.
+
+## Review a local prediction
 
 Use local files that you are entitled to process. Start with one window. The numbers after `--at` are the zero-based **row and column** of its top left corner.
 
@@ -73,10 +125,10 @@ Use a native grayscale TIFF for `--protect`. Any nonzero value reserves that pix
 ## Verification and limits
 
 ```sh
-python -m unittest -v test_editor
+python -m unittest -v test_editor test_fetch
 ```
 
-The tests generate all inputs in temporary directories. They exercise tile boundaries, depth previews, changed inputs, inconsistent TIFFs, reserved areas, overlapping edits, crop placement and every output level.
+The tests generate temporary inputs and simulate remote responses in memory. They exercise tile boundaries, depth previews, changed inputs, inconsistent TIFFs, reserved areas, overlapping edits, crop placement and every output level.
 
 A separate local integration check used an existing 768 × 768 annotated window and a registered 109-plane surface from the [Vesuvius Challenge](https://scrollprize.org/data). Three overlapping 448 × 448 sessions replayed existing labels. The test deliberately left the lower-right 320 × 320 square untouched.
 
