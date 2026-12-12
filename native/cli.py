@@ -98,7 +98,9 @@ def build(source, files, output, volume=None, local=False, protect=None):
                     mode="flat",
                     patch_size=[17, 128, 128],
                     patch_overlap=0.25,
-                    patch_min_labeled_coverage=0.05,
+                    # Villa measures the ink bounding box here. A positive
+                    # cutoff can drop explicitly reviewed background patches.
+                    patch_min_labeled_coverage=0.0,
                     dataloader_workers=0,
                     datasets=[record],
                 ),

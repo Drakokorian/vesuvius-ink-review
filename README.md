@@ -66,7 +66,7 @@ Use a native grayscale TIFF for `--protect`. Any nonzero value reserves that pix
 - `merged/segments/sheet01/` contains `sheet01_inklabels.zarr` and `sheet01_supervision_mask.zarr`. Both have six Zarr v2 levels with zero fill. Only nonempty chunks are stored. The native labels are on plane 32 of 65, a **flat storage convention**. CT inspection does not locate ink in 3D.
 - At level *k*, the exporter takes every 2ᵏ-th row and column from the origin. A fine mark may disappear at a coarser scale. Use level zero for exact labels. The receipt records the counts per level, source locations and hashes.
 - To export one review on a smaller grid, pass `--crop` with that session alone. In this case an optional `--volume` must match the crop. The source TIFF and reserved mask still use the original grid.
-- Supplying a volume during assembly adds a flat-mode `dataset.json` with absolute paths. It is a starting point for segment discovery. Its example patch coverage threshold can exclude very sparse reviews. Inspect coverage, validation separation and configuration before training.
+- Supplying a volume during assembly adds a flat-mode `dataset.json` with absolute paths. The export sets `patch_min_labeled_coverage` to **0.0** so isolated marks and background-only reviews can reach training. Villa still requires supervision in the patch. Check the balance of positive and negative samples and set up validation separately before training.
 
 **Keep local work private.** Generated HTML embeds the selected imagery. The dataset configuration includes machine paths. Sessions contain identifiers, coordinates, decisions and hashes. Check source permissions before sharing any of these files. The [MIT licence](LICENSE) covers this code and documentation. No scroll imagery is distributed here.
 
@@ -90,6 +90,29 @@ A separate local integration check used an existing 768 × 768 annotated window 
 
 Reversing the input order produced identical label stores. A conflicting decision and a separate attempt to mark the reserved square were both rejected. These checks measure coordinate and label preservation. They do not measure ink detection accuracy or reviewer speed.
 
-The pinned Villa [configuration and segment discovery code](https://github.com/ScrollPrize/villa/blob/f182f60bde294c50583515b7a1e97e44386af848/vesuvius/src/vesuvius/ink_detection/data/segment.py#L155-L234) located the two masks and the surface. Zarr-Python checked their contents independently. The native `vc_reader` extension, full training loader and model training remain untested.
+## Check the handoff to Villa
+
+The [patch finder](https://github.com/ScrollPrize/villa/blob/f182f60bde294c50583515b7a1e97e44386af848/vesuvius/src/vesuvius/ink_detection/data/patch_finding_default.py#L65-L151) computes coverage from the bounding rectangle around positive ink marks. A patch with 100% reviewed background therefore has 0% ink coverage. An earlier editor configuration used a 5% cutoff, which dropped such patches. For earlier exports, set `patch_min_labeled_coverage` to `0.0` in the local dataset configuration. The paired masks need no changes.
+
+With the same three reviews above, [Villa’s dataset loader](https://github.com/ScrollPrize/villa/blob/f182f60bde294c50583515b7a1e97e44386af848/vesuvius/src/vesuvius/ink_detection/data/dataset.py#L331-L374) produced these results with 17 × 128 × 128 patches and augmentation disabled. Counts of reviewed pixels are unions across overlapping windows.
+
+| Editor configuration | Patches | Distinct reviewed pixels reached | Reviewed pixels missed |
+| --- | ---: | ---: | ---: |
+| Earlier 5% cutoff | 126 | 139,264 | 348,160 |
+| Current 0% cutoff | 476 | 487,424 | 0 |
+
+All 348,160 additional pixels were confirmed background in the replay. The trade-off is more computation and a different class balance. Of the 476 patches, 345 contained no positive ink. No withheld pixel was treated as supervised. With normalization disabled, all 476 image windows also matched the original CT values including boundary padding.
+
+The compiled CPU reader and Villa’s TIFF converter were checked at [revision f182f60](https://github.com/ScrollPrize/villa/tree/f182f60bde294c50583515b7a1e97e44386af848). Every decoded voxel agreed across six levels for both masks in the replay and a separate two-click browser export. Tests exercised loading and loss preparation. No model was trained.
+
+### Optional integration test
+
+In a **separate** Python 3.14 environment with that Villa revision, its compiled `vc_reader`, PyTorch and ink training dependencies available, run the following from the editor repository. The test also imports NumPy, Pillow, tifffile and numcodecs. Keep Villa’s compatible versions of those packages. The editor-only requirements are for the standalone workflow.
+
+```sh
+python check_villa.py -v
+```
+
+This small CPU test writes artificial data to a temporary directory, builds a dataset and feeds two distant decisions through Villa’s loader and [loss preparation](https://github.com/ScrollPrize/villa/blob/f182f60bde294c50583515b7a1e97e44386af848/vesuvius/src/vesuvius/ink_detection/training/train.py#L170-L187). It checks that the ink and background logits receive gradients in opposite directions and that every ignored pixel receives zero gradient.
 
 See the [ink detection tutorial](https://scrollprize.org/tutorial5), [Villa documentation](https://github.com/ScrollPrize/villa/blob/f182f60bde294c50583515b7a1e97e44386af848/vesuvius/docs/ink_detection.md#L544-L555) and [label format implementation](https://github.com/ScrollPrize/villa/blob/f182f60bde294c50583515b7a1e97e44386af848/vesuvius/src/vesuvius/ink_detection/label_zarr.py).

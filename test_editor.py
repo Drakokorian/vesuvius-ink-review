@@ -240,6 +240,21 @@ class EditorTests(unittest.TestCase):
             cli.build(self.source, [first, bad], out)
         self.assertFalse(out.exists())
 
+    def test_background_only_review_is_eligible_for_patch_discovery(self):
+        decisions = np.zeros_like(self.states)
+        decisions[43, 61] = 2
+        volume, _ = self.surface()
+        review = self.review(states=decisions)
+        out = self.root / "negative"
+        receipt = cli.build(self.source, [review], out, volume=volume)
+        self.assertEqual(receipt["level_counts"][0]["reviewed"], 1)
+        self.assertEqual(receipt["level_counts"][0]["ink"], 0)
+        config = load_json(out / "dataset.json")
+        self.assertEqual(config["patch_min_labeled_coverage"], 0.0)
+        expected = np.zeros_like(self.pred)
+        expected[self.patch(self.row, self.col)] = decisions
+        self.check_labels(out, expected)
+
     def test_reserved_area_blocks_both_ink_and_background(self):
         file = self.review()
         protect = self.root / "reserved.tif"
